@@ -272,6 +272,8 @@ final class WindowBrowserHostView: NSView {
         let dividerHit = splitDividerHit(at: point)
         let hostedInspectorHit = dividerHit == nil ? hostedInspectorDividerHit(at: point) : nil
         updateDividerCursor(at: point, dividerHit: dividerHit, hostedInspectorHit: hostedInspectorHit)
+        let pasteboardTypes = NSPasteboard(name: .drag).types
+        let eventType = NSApp.currentEvent?.type
 
         let titlebarPassThrough = shouldPassThroughToTitlebar(at: point)
         let sidebarPassThrough = shouldPassThroughToSidebarResizer(
@@ -320,12 +322,29 @@ final class WindowBrowserHostView: NSView {
 #endif
             return nil
         }
+        if let browserPaneDropTarget = browserPaneDropTargetHit(
+            at: point,
+            pasteboardTypes: pasteboardTypes,
+            eventType: eventType
+        ) {
+#if DEBUG
+            debugLogPointerRouting(
+                stage: "hitTest.browserPaneDrop",
+                point: point,
+                titlebarPassThrough: false,
+                sidebarPassThrough: false,
+                dividerHit: nil,
+                hitView: browserPaneDropTarget
+            )
+#endif
+            return browserPaneDropTarget
+        }
         // Only sidebar tab reorder drags should pass through to the SwiftUI
         // layer behind the browser portal. Browser pane tab-drop targets are
         // hosted inside the portal and need Bonsplit drags to remain here.
         if Self.shouldPassThroughToDragTargets(
-            pasteboardTypes: NSPasteboard(name: .drag).types,
-            eventType: NSApp.currentEvent?.type
+            pasteboardTypes: pasteboardTypes,
+            eventType: eventType
         ) {
             return nil
         }
@@ -666,6 +685,28 @@ final class WindowBrowserHostView: NSView {
             }
 
             if hostedInspectorDividerHitRect(for: hit).contains(pointInSlot) {
+                return hit
+            }
+        }
+
+        return nil
+    }
+
+    private func browserPaneDropTargetHit(
+        at point: NSPoint,
+        pasteboardTypes: [NSPasteboard.PasteboardType]?,
+        eventType: NSEvent.EventType?
+    ) -> BrowserPaneDropTargetView? {
+        let visibleSlots = subviews.reversed().compactMap { $0 as? WindowBrowserSlotView }
+            .filter { !$0.isHidden && $0.window != nil && $0.frame.width > 1 && $0.frame.height > 1 }
+
+        for slot in visibleSlots {
+            if let hit = slot.browserPaneDropTargetHit(
+                at: point,
+                from: self,
+                pasteboardTypes: pasteboardTypes,
+                eventType: eventType
+            ) {
                 return hit
             }
         }
@@ -1461,6 +1502,31 @@ final class WindowBrowserSlotView: NSView {
 
     func effectivePaneTopChromeHeight() -> CGFloat {
         paneTopChromeHeight
+    }
+
+    func browserPaneDropTargetHit(
+        at pointInHost: NSPoint,
+        from hostView: NSView,
+        pasteboardTypes: [NSPasteboard.PasteboardType]?,
+        eventType: NSEvent.EventType?
+    ) -> BrowserPaneDropTargetView? {
+        guard paneDropTargetView.dropContext != nil else { return nil }
+        guard BrowserPaneDropTargetView.shouldCaptureHitTesting(
+            pasteboardTypes: pasteboardTypes,
+            eventType: eventType
+        ) else {
+            return nil
+        }
+
+        let pointInSlot = convert(pointInHost, from: hostView)
+        let virtualPaneBounds = CGRect(
+            x: bounds.minX,
+            y: bounds.minY,
+            width: bounds.width,
+            height: bounds.height + effectivePaneTopChromeHeight()
+        )
+        guard virtualPaneBounds.contains(pointInSlot) else { return nil }
+        return paneDropTargetView
     }
 
     override func didAddSubview(_ subview: NSView) {
