@@ -2054,6 +2054,7 @@ final class TerminalSurface: Identifiable, ObservableObject {
     }
     private var portalLifecycleState: PortalLifecycleState = .live
     private var portalLifecycleGeneration: UInt64 = 1
+    private weak var activePortalHostView: NSView?
     @Published var searchState: SearchState? = nil {
 	        didSet {
 	            if let searchState {
@@ -2131,6 +2132,37 @@ final class TerminalSurface: Identifiable, ObservableObject {
 
     func portalBindingStateLabel() -> String {
         portalLifecycleState.rawValue
+    }
+
+    private func isEligiblePortalHost(_ host: NSView) -> Bool {
+        guard host.window != nil else { return false }
+        guard host.bounds.width > 1, host.bounds.height > 1 else { return false }
+        return !host.isHiddenOrHasHiddenAncestor
+    }
+
+    func claimPortalHostFromUpdate(_ host: NSView) {
+        guard isEligiblePortalHost(host) else { return }
+        activePortalHostView = host
+    }
+
+    func claimPortalHostFromCallbackIfNeeded(_ host: NSView) {
+        guard isEligiblePortalHost(host) else { return }
+        guard let activePortalHostView else {
+            self.activePortalHostView = host
+            return
+        }
+        guard activePortalHostView !== host else { return }
+        guard !isEligiblePortalHost(activePortalHostView) else { return }
+        self.activePortalHostView = host
+    }
+
+    func isCurrentPortalHost(_ host: NSView) -> Bool {
+        activePortalHostView === host
+    }
+
+    func releasePortalHost(_ host: NSView) {
+        guard activePortalHostView === host else { return }
+        activePortalHostView = nil
     }
 
     func canAcceptPortalBinding(expectedSurfaceId: UUID?, expectedGeneration: UInt64?) -> Bool {
@@ -6873,6 +6905,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         var lastBoundHostId: ObjectIdentifier?
         var lastPaneDropZone: DropZone?
         var lastSynchronizedHostGeometryRevision: UInt64 = 0
+        weak var terminalSurface: TerminalSurface?
         weak var hostedView: GhosttySurfaceScrollView?
     }
 
@@ -6915,6 +6948,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         coordinator.desiredIsVisibleInUI = isVisibleInUI
         coordinator.desiredShowsUnreadNotificationRing = showsUnreadNotificationRing
         coordinator.desiredPortalZPriority = portalZPriority
+        coordinator.terminalSurface = terminalSurface
         coordinator.hostedView = hostedView
 #if DEBUG
         if desiredStateChanged {
@@ -6979,10 +7013,29 @@ struct GhosttyTerminalView: NSViewRepresentable {
 
         let hostContainer = nsView as? HostContainerView
         if let host = hostContainer {
+            if isVisibleInUI, host.window != nil {
+                terminalSurface.claimPortalHostFromUpdate(host)
+            } else {
+                terminalSurface.releasePortalHost(host)
+            }
             host.onDidMoveToWindow = { [weak host, weak hostedView, weak coordinator] in
                 guard let host, let hostedView, let coordinator else { return }
                 guard coordinator.attachGeneration == generation else { return }
                 guard host.window != nil else { return }
+                guard coordinator.desiredIsVisibleInUI else {
+                    if terminalSurface.isCurrentPortalHost(host) {
+                        TerminalWindowPortalRegistry.updateEntryVisibility(
+                            for: hostedView,
+                            visibleInUI: false
+                        )
+                        hostedView.setVisibleInUI(false)
+                        hostedView.setActive(false)
+                        hostedView.setNotificationRing(visible: false)
+                    }
+                    return
+                }
+                terminalSurface.claimPortalHostFromCallbackIfNeeded(host)
+                guard terminalSurface.isCurrentPortalHost(host) else { return }
                 TerminalWindowPortalRegistry.bind(
                     hostedView: hostedView,
                     to: host,
@@ -7000,6 +7053,8 @@ struct GhosttyTerminalView: NSViewRepresentable {
             host.onGeometryChanged = { [weak host, weak hostedView, weak coordinator] in
                 guard let host, let hostedView, let coordinator else { return }
                 guard coordinator.attachGeneration == generation else { return }
+                guard coordinator.desiredIsVisibleInUI else { return }
+                guard terminalSurface.isCurrentPortalHost(host) else { return }
                 guard coordinator.lastBoundHostId == ObjectIdentifier(host) else { return }
                 if host.window != nil,
                    !TerminalWindowPortalRegistry.isHostedView(hostedView, boundTo: host) {
@@ -7031,13 +7086,18 @@ struct GhosttyTerminalView: NSViewRepresentable {
                 let hostId = ObjectIdentifier(host)
                 let geometryRevision = host.geometryRevision
                 let portalEntryMissing = !TerminalWindowPortalRegistry.isHostedView(hostedView, boundTo: host)
+                let isCurrentPortalHost = terminalSurface.isCurrentPortalHost(host)
                 let shouldBindNow =
-                    coordinator.lastBoundHostId != hostId ||
-                    hostedView.superview == nil ||
-                    portalEntryMissing ||
-                    previousDesiredIsVisibleInUI != isVisibleInUI ||
-                    previousDesiredShowsUnreadNotificationRing != showsUnreadNotificationRing ||
-                    previousDesiredPortalZPriority != portalZPriority
+                    coordinator.desiredIsVisibleInUI &&
+                    isCurrentPortalHost &&
+                    (
+                        coordinator.lastBoundHostId != hostId ||
+                        hostedView.superview == nil ||
+                        portalEntryMissing ||
+                        previousDesiredIsVisibleInUI != isVisibleInUI ||
+                        previousDesiredShowsUnreadNotificationRing != showsUnreadNotificationRing ||
+                        previousDesiredPortalZPriority != portalZPriority
+                    )
                 if shouldBindNow {
 #if DEBUG
                     if portalEntryMissing {
@@ -7058,7 +7118,15 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     )
                     coordinator.lastBoundHostId = hostId
                     coordinator.lastSynchronizedHostGeometryRevision = geometryRevision
-                } else if coordinator.lastSynchronizedHostGeometryRevision != geometryRevision {
+                } else if !coordinator.desiredIsVisibleInUI {
+                    if isCurrentPortalHost {
+                        TerminalWindowPortalRegistry.updateEntryVisibility(
+                            for: hostedView,
+                            visibleInUI: false
+                        )
+                    }
+                } else if isCurrentPortalHost,
+                          coordinator.lastSynchronizedHostGeometryRevision != geometryRevision {
                     TerminalWindowPortalRegistry.synchronizeForAnchor(host)
                     coordinator.lastSynchronizedHostGeometryRevision = geometryRevision
                 }
@@ -7076,10 +7144,12 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     )
                 }
 #endif
-                TerminalWindowPortalRegistry.updateEntryVisibility(
-                    for: hostedView,
-                    visibleInUI: coordinator.desiredIsVisibleInUI
-                )
+                if terminalSurface.isCurrentPortalHost(host) {
+                    TerminalWindowPortalRegistry.updateEntryVisibility(
+                        for: hostedView,
+                        visibleInUI: coordinator.desiredIsVisibleInUI
+                    )
+                }
             }
         }
 
@@ -7140,6 +7210,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
         if let host = nsView as? HostContainerView {
             host.onDidMoveToWindow = nil
             host.onGeometryChanged = nil
+            coordinator.terminalSurface?.releasePortalHost(host)
         }
 
         // SwiftUI can transiently dismantle/rebuild NSViewRepresentable instances during split

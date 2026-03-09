@@ -835,10 +835,10 @@ struct BrowserPanelView: View {
 
     private var webView: some View {
         Group {
-            if panel.shouldRenderWebView && shouldOwnPortalHost {
+            if panel.shouldRenderWebView && shouldDisplayPaneInstance {
                 WebViewRepresentable(
                     panel: panel,
-                    shouldAttachWebView: true,
+                    shouldAttachWebView: shouldOwnPortalHost,
                     shouldFocusWebView: isFocused && !addressBarFocused,
                     isPanelFocused: isFocused,
                     portalZPriority: portalPriority,
@@ -4310,7 +4310,8 @@ struct WebViewRepresentable: NSViewRepresentable {
         _ host: NSView,
         panel: BrowserPanel?,
         webView: WKWebView,
-        source: String
+        source: String,
+        preserveEntryVisibility: Bool = false
     ) {
         guard let panel else { return }
         let ownsCurrentPortalHost = panel.isCurrentPortalHost(host)
@@ -4319,6 +4320,7 @@ struct WebViewRepresentable: NSViewRepresentable {
         if ownsCurrentPortalHost {
             panel.releasePortalHost(host)
         }
+        guard !preserveEntryVisibility else { return }
         BrowserWindowPortalRegistry.updateEntryVisibility(
             for: webView,
             visibleInUI: false,
@@ -4707,7 +4709,8 @@ struct WebViewRepresentable: NSViewRepresentable {
                 host,
                 panel: panel,
                 webView: webView,
-                source: "dismantle"
+                source: "dismantle",
+                preserveEntryVisibility: true
             )
         }
         coordinator.lastPortalHostId = nil
