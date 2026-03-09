@@ -206,6 +206,7 @@ func resolvedBrowserOmnibarPillBackgroundColor(
 /// View for rendering a browser panel with address bar
 struct BrowserPanelView: View {
     @ObservedObject var panel: BrowserPanel
+    let paneId: PaneID
     let isFocused: Bool
     let isVisibleInUI: Bool
     let portalPriority: Int
@@ -243,6 +244,36 @@ struct BrowserPanelView: View {
     private let addressBarButtonHitSize: CGFloat = 26
     private let addressBarVerticalPadding: CGFloat = 4
     private let devToolsButtonIconSize: CGFloat = 11
+
+    private var workspace: Workspace? {
+        AppDelegate.shared?.tabManager?.tabs.first(where: { $0.id == panel.workspaceId })
+    }
+
+    private var canonicalPaneId: PaneID? {
+        workspace?.paneId(forPanelId: panel.id)
+    }
+
+    private var isCanonicalPaneInstance: Bool {
+        guard let canonicalPaneId else { return true }
+        return canonicalPaneId == paneId
+    }
+
+    private var shouldDisplayPaneInstance: Bool {
+        guard canonicalPaneId != nil else { return true }
+        return isCanonicalPaneInstance
+    }
+
+    private var shouldOwnPortalHost: Bool {
+        isVisibleInUI && isCanonicalPaneInstance
+    }
+
+    private var shouldProcessViewEvents: Bool {
+        shouldDisplayPaneInstance
+    }
+
+    private var webViewSurfaceIdentity: String {
+        "\(panel.webViewInstanceID.uuidString)-\(paneId.id.uuidString)"
+    }
 
     private var searchEngine: BrowserSearchEngine {
         BrowserSearchEngine(rawValue: searchEngineRaw) ?? BrowserSearchSettings.defaultSearchEngine
@@ -363,6 +394,9 @@ struct BrowserPanelView: View {
             }
         }
         .coordinateSpace(name: "BrowserPanelViewSpace")
+        .opacity(shouldDisplayPaneInstance ? 1 : 0)
+        .allowsHitTesting(shouldDisplayPaneInstance)
+        .accessibilityHidden(!shouldDisplayPaneInstance)
         .onPreferenceChange(OmnibarPillFramePreferenceKey.self) { frame in
             omnibarPillFrame = frame
         }
@@ -374,6 +408,7 @@ struct BrowserPanelView: View {
             guard let webView = note.object as? CmuxWebView else { return false }
             return webView === panel?.webView
         }) { _ in
+            guard shouldProcessViewEvents else { return }
 #if DEBUG
             dlog(
                 "browser.focus.clickIntent panel=\(panel.id.uuidString.prefix(5)) " +
@@ -401,6 +436,7 @@ struct BrowserPanelView: View {
             if browserThemeModeRaw != resolvedThemeMode.rawValue {
                 browserThemeModeRaw = resolvedThemeMode.rawValue
             }
+            guard shouldProcessViewEvents else { return }
             panel.refreshAppearanceDrivenColors()
             panel.setBrowserThemeMode(browserThemeMode)
             applyPendingAddressBarFocusRequestIfNeeded()
@@ -417,6 +453,7 @@ struct BrowserPanelView: View {
             triggerFocusFlashAnimation()
         }
         .onChange(of: panel.currentURL) { _ in
+            guard shouldProcessViewEvents else { return }
             let addressWasEmpty = omnibarState.buffer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             syncURLFromPanel()
             // If we auto-focused a blank omnibar but then a URL loads programmatically, move focus
@@ -439,9 +476,11 @@ struct BrowserPanelView: View {
             panel.refreshAppearanceDrivenColors()
         }
         .onChange(of: panel.pendingAddressBarFocusRequestId) { _ in
+            guard shouldProcessViewEvents else { return }
             applyPendingAddressBarFocusRequestIfNeeded()
         }
         .onChange(of: isFocused) { focused in
+            guard shouldProcessViewEvents else { return }
 #if DEBUG
             logBrowserFocusState(
                 event: "panelFocus.onChange",
@@ -460,6 +499,7 @@ struct BrowserPanelView: View {
             syncWebViewResponderPolicyWithViewState(reason: "panelFocusChanged")
         }
         .onChange(of: addressBarFocused) { focused in
+            guard shouldProcessViewEvents else { return }
 #if DEBUG
             logBrowserFocusState(
                 event: "addressBarFocus.onChange",
@@ -500,6 +540,7 @@ struct BrowserPanelView: View {
 #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .browserMoveOmnibarSelection)) { notification in
+            guard shouldProcessViewEvents else { return }
             guard let panelId = notification.object as? UUID, panelId == panel.id else { return }
             guard addressBarFocused, !omnibarState.suggestions.isEmpty else { return }
             guard let delta = notification.userInfo?["delta"] as? Int, delta != 0 else { return }
@@ -511,6 +552,7 @@ struct BrowserPanelView: View {
             refreshInlineCompletion()
         }
         .onReceive(BrowserHistoryStore.shared.$entries) { _ in
+            guard shouldProcessViewEvents else { return }
             guard addressBarFocused else { return }
             refreshSuggestions()
         }
@@ -518,6 +560,7 @@ struct BrowserPanelView: View {
             guard let panelId = note.object as? UUID else { return false }
             return panelId == panel.id
         }) { _ in
+            guard shouldProcessViewEvents else { return }
             if addressBarFocused {
 #if DEBUG
                 logBrowserFocusState(event: "addressBarFocus.externalBlur")
@@ -795,7 +838,7 @@ struct BrowserPanelView: View {
             if panel.shouldRenderWebView {
                 WebViewRepresentable(
                     panel: panel,
-                    shouldAttachWebView: isVisibleInUI,
+                    shouldAttachWebView: shouldOwnPortalHost,
                     shouldFocusWebView: isFocused && !addressBarFocused,
                     isPanelFocused: isFocused,
                     portalZPriority: portalPriority,
@@ -814,7 +857,7 @@ struct BrowserPanelView: View {
                 .accessibilityIdentifier("BrowserWebViewSurface")
                 // Keep the host stable for normal pane churn, but force a remount when
                 // BrowserPanel replaces its underlying WKWebView after process termination.
-                .id(panel.webViewInstanceID)
+                .id(webViewSurfaceIdentity)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier(browserContentAccessibilityIdentifier)
                 .simultaneousGesture(TapGesture().onEnded {
@@ -4336,10 +4379,10 @@ struct WebViewRepresentable: NSViewRepresentable {
         let paneDropContext = shouldAttachWebView ? currentPaneDropContext() : nil
         let activeSearchOverlay = shouldAttachWebView ? searchOverlay : nil
         let portalAnchorView = panel.portalAnchorView
-        if host.window != nil {
+        if shouldAttachWebView, host.window != nil {
             panel.claimPortalHostFromUpdate(host)
         }
-        if host.window != nil, panel.isCurrentPortalHost(host) {
+        if shouldAttachWebView, host.window != nil, panel.isCurrentPortalHost(host) {
             Self.installPortalAnchorView(portalAnchorView, in: host)
         } else if host.window != nil {
             BrowserWindowPortalRegistry.updateEntryVisibility(
@@ -4353,6 +4396,14 @@ struct WebViewRepresentable: NSViewRepresentable {
             guard let host, let webView, let coordinator, let portalAnchorView, let panel else { return }
             guard coordinator.attachGeneration == generation else { return }
             guard host.window != nil else { return }
+            guard coordinator.desiredPortalVisibleInUI else {
+                BrowserWindowPortalRegistry.updateEntryVisibility(
+                    for: webView,
+                    visibleInUI: false,
+                    zPriority: coordinator.desiredPortalZPriority
+                )
+                return
+            }
             panel.claimPortalHostFromCallbackIfNeeded(host)
             guard panel.isCurrentPortalHost(host) else { return }
             Self.installPortalAnchorView(portalAnchorView, in: host)
@@ -4374,6 +4425,7 @@ struct WebViewRepresentable: NSViewRepresentable {
         host.onGeometryChanged = { [weak host, weak webView, weak coordinator, weak portalAnchorView, weak panel] in
             guard let host, let webView, let coordinator, let portalAnchorView, let panel else { return }
             guard coordinator.attachGeneration == generation else { return }
+            guard coordinator.desiredPortalVisibleInUI else { return }
             guard panel.isCurrentPortalHost(host) else { return }
             guard coordinator.lastPortalHostId == ObjectIdentifier(host) else { return }
             guard host.window != nil else { return }
@@ -4408,7 +4460,7 @@ struct WebViewRepresentable: NSViewRepresentable {
             let hostId = ObjectIdentifier(host)
             let geometryRevision = host.geometryRevision
             let portalEntryMissing = !BrowserWindowPortalRegistry.isWebView(webView, boundTo: portalAnchorView)
-            let isCurrentPortalHost = panel.isCurrentPortalHost(host)
+            let isCurrentPortalHost = shouldAttachWebView && panel.isCurrentPortalHost(host)
             let shouldBindNow = isCurrentPortalHost && (
                 coordinator.lastPortalHostId != hostId ||
                 webView.superview == nil ||
