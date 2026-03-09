@@ -835,10 +835,10 @@ struct BrowserPanelView: View {
 
     private var webView: some View {
         Group {
-            if panel.shouldRenderWebView {
+            if panel.shouldRenderWebView && shouldOwnPortalHost {
                 WebViewRepresentable(
                     panel: panel,
-                    shouldAttachWebView: shouldOwnPortalHost,
+                    shouldAttachWebView: true,
                     shouldFocusWebView: isFocused && !addressBarFocused,
                     isPanelFocused: isFocused,
                     portalZPriority: portalPriority,
@@ -4306,6 +4306,23 @@ struct WebViewRepresentable: NSViewRepresentable {
         host.onGeometryChanged = nil
     }
 
+    private static func deactivatePortalHostIfNeeded(
+        _ host: NSView,
+        panel: BrowserPanel?,
+        webView: WKWebView,
+        source: String
+    ) {
+        guard let panel else { return }
+        panel.releasePortalHost(host)
+        BrowserWindowPortalRegistry.updateEntryVisibility(
+            for: webView,
+            visibleInUI: false,
+            zPriority: 0
+        )
+        guard panel.portalAnchorView.superview === host else { return }
+        BrowserWindowPortalRegistry.hide(webView: webView, source: source)
+    }
+
     private static let portalAnchorConstraintIdentifiers: Set<String> = [
         "browser.portal.anchor.top",
         "browser.portal.anchor.bottom",
@@ -4384,6 +4401,13 @@ struct WebViewRepresentable: NSViewRepresentable {
         }
         if shouldAttachWebView, host.window != nil, panel.isCurrentPortalHost(host) {
             Self.installPortalAnchorView(portalAnchorView, in: host)
+        } else if !shouldAttachWebView {
+            Self.deactivatePortalHostIfNeeded(
+                host,
+                panel: panel,
+                webView: webView,
+                source: "inactiveHost"
+            )
         } else if host.window != nil {
             BrowserWindowPortalRegistry.updateEntryVisibility(
                 for: webView,
@@ -4397,10 +4421,11 @@ struct WebViewRepresentable: NSViewRepresentable {
             guard coordinator.attachGeneration == generation else { return }
             guard host.window != nil else { return }
             guard coordinator.desiredPortalVisibleInUI else {
-                BrowserWindowPortalRegistry.updateEntryVisibility(
-                    for: webView,
-                    visibleInUI: false,
-                    zPriority: coordinator.desiredPortalZPriority
+                Self.deactivatePortalHostIfNeeded(
+                    host,
+                    panel: panel,
+                    webView: webView,
+                    source: "inactiveHost"
                 )
                 return
             }
@@ -4670,7 +4695,12 @@ struct WebViewRepresentable: NSViewRepresentable {
         BrowserWindowPortalRegistry.updatePaneDropContext(for: webView, context: nil)
         BrowserWindowPortalRegistry.updateSearchOverlay(for: webView, configuration: nil)
         if let host = nsView as? HostContainerView {
-            panel?.releasePortalHost(host)
+            deactivatePortalHostIfNeeded(
+                host,
+                panel: panel,
+                webView: webView,
+                source: "dismantle"
+            )
         }
         coordinator.lastPortalHostId = nil
         coordinator.lastSynchronizedHostGeometryRevision = 0
