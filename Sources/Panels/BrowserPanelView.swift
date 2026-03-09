@@ -4263,21 +4263,64 @@ struct WebViewRepresentable: NSViewRepresentable {
         host.onGeometryChanged = nil
     }
 
+    private static let portalAnchorConstraintIdentifiers: Set<String> = [
+        "browser.portal.anchor.top",
+        "browser.portal.anchor.bottom",
+        "browser.portal.anchor.leading",
+        "browser.portal.anchor.trailing",
+    ]
+
+    private static func portalAnchorConstraints(for anchorView: NSView, in host: NSView) -> [NSLayoutConstraint] {
+        host.constraints.filter { constraint in
+            guard let identifier = constraint.identifier,
+                  portalAnchorConstraintIdentifiers.contains(identifier) else {
+                return false
+            }
+            return (constraint.firstItem as AnyObject?) === anchorView ||
+                (constraint.secondItem as AnyObject?) === anchorView
+        }
+    }
+
     private static func installPortalAnchorView(_ anchorView: NSView, in host: NSView) {
         // SwiftUI can keep transient replacement hosts alive off-window during split
         // reparenting. Never let those hosts steal the shared portal anchor, or the
         // portal will bind against an anchor with no real window and WKWebView will
         // fall into a hidden/unrendered state.
         guard host.window != nil else { return }
-        if anchorView.superview !== host {
+
+        if let oldHost = anchorView.superview, oldHost !== host {
+            NSLayoutConstraint.deactivate(portalAnchorConstraints(for: anchorView, in: oldHost))
             anchorView.removeFromSuperview()
-            anchorView.frame = host.bounds
-            anchorView.translatesAutoresizingMaskIntoConstraints = true
-            anchorView.autoresizingMask = [.width, .height]
-            host.addSubview(anchorView)
-        } else if anchorView.frame != host.bounds {
-            anchorView.frame = host.bounds
         }
+
+        if anchorView.superview !== host {
+            anchorView.frame = host.bounds
+            host.addSubview(anchorView)
+        }
+        anchorView.translatesAutoresizingMaskIntoConstraints = false
+
+        let existingConstraints = portalAnchorConstraints(for: anchorView, in: host)
+        let existingConstraintIdentifiers = Set(existingConstraints.compactMap(\.identifier))
+        if existingConstraints.count != portalAnchorConstraintIdentifiers.count ||
+            existingConstraintIdentifiers != portalAnchorConstraintIdentifiers {
+            NSLayoutConstraint.deactivate(existingConstraints)
+
+            let top = anchorView.topAnchor.constraint(equalTo: host.topAnchor)
+            top.identifier = "browser.portal.anchor.top"
+
+            let bottom = anchorView.bottomAnchor.constraint(equalTo: host.bottomAnchor)
+            bottom.identifier = "browser.portal.anchor.bottom"
+
+            let leading = anchorView.leadingAnchor.constraint(equalTo: host.leadingAnchor)
+            leading.identifier = "browser.portal.anchor.leading"
+
+            let trailing = anchorView.trailingAnchor.constraint(equalTo: host.trailingAnchor)
+            trailing.identifier = "browser.portal.anchor.trailing"
+
+            NSLayoutConstraint.activate([top, bottom, leading, trailing])
+        }
+
+        host.layoutSubtreeIfNeeded()
     }
 
     private func updateUsingWindowPortal(_ nsView: NSView, context: Context, webView: WKWebView) {
