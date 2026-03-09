@@ -1714,6 +1714,7 @@ final class BrowserPanel: Panel, ObservableObject {
     }
     private var searchNeedleCancellable: AnyCancellable?
     let portalAnchorView = BrowserPortalAnchorView(frame: .zero)
+    private weak var activePortalHostView: NSView?
     private var webViewCancellables = Set<AnyCancellable>()
     private var navigationDelegate: BrowserNavigationDelegate?
     private var uiDelegate: BrowserUIDelegate?
@@ -1744,6 +1745,37 @@ final class BrowserPanel: Panel, ObservableObject {
     private let developerToolsRestoreRetryDelay: TimeInterval = 0.05
     private let developerToolsRestoreRetryMaxAttempts: Int = 40
     private var browserThemeMode: BrowserThemeMode
+
+    private func isEligiblePortalHost(_ host: NSView) -> Bool {
+        guard host.window != nil else { return false }
+        guard host.bounds.width > 1, host.bounds.height > 1 else { return false }
+        return !host.isHiddenOrHasHiddenAncestor
+    }
+
+    func claimPortalHostFromUpdate(_ host: NSView) {
+        guard isEligiblePortalHost(host) else { return }
+        activePortalHostView = host
+    }
+
+    func claimPortalHostFromCallbackIfNeeded(_ host: NSView) {
+        guard isEligiblePortalHost(host) else { return }
+        guard let activePortalHostView else {
+            self.activePortalHostView = host
+            return
+        }
+        guard activePortalHostView !== host else { return }
+        guard !isEligiblePortalHost(activePortalHostView) else { return }
+        self.activePortalHostView = host
+    }
+
+    func isCurrentPortalHost(_ host: NSView) -> Bool {
+        activePortalHostView === host
+    }
+
+    func releasePortalHost(_ host: NSView) {
+        guard activePortalHostView === host else { return }
+        activePortalHostView = nil
+    }
 
     var displayTitle: String {
         if !pageTitle.isEmpty {

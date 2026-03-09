@@ -4337,13 +4337,24 @@ struct WebViewRepresentable: NSViewRepresentable {
         let activeSearchOverlay = shouldAttachWebView ? searchOverlay : nil
         let portalAnchorView = panel.portalAnchorView
         if host.window != nil {
+            panel.claimPortalHostFromUpdate(host)
+        }
+        if host.window != nil, panel.isCurrentPortalHost(host) {
             Self.installPortalAnchorView(portalAnchorView, in: host)
+        } else if host.window != nil {
+            BrowserWindowPortalRegistry.updateEntryVisibility(
+                for: webView,
+                visibleInUI: coordinator.desiredPortalVisibleInUI,
+                zPriority: coordinator.desiredPortalZPriority
+            )
         }
 
-        host.onDidMoveToWindow = { [weak host, weak webView, weak coordinator, weak portalAnchorView] in
-            guard let host, let webView, let coordinator, let portalAnchorView else { return }
+        host.onDidMoveToWindow = { [weak host, weak webView, weak coordinator, weak portalAnchorView, weak panel] in
+            guard let host, let webView, let coordinator, let portalAnchorView, let panel else { return }
             guard coordinator.attachGeneration == generation else { return }
             guard host.window != nil else { return }
+            panel.claimPortalHostFromCallbackIfNeeded(host)
+            guard panel.isCurrentPortalHost(host) else { return }
             Self.installPortalAnchorView(portalAnchorView, in: host)
             BrowserWindowPortalRegistry.bind(
                 webView: webView,
@@ -4360,9 +4371,10 @@ struct WebViewRepresentable: NSViewRepresentable {
             coordinator.lastPortalHostId = ObjectIdentifier(host)
             coordinator.lastSynchronizedHostGeometryRevision = host.geometryRevision
         }
-        host.onGeometryChanged = { [weak host, weak webView, weak coordinator, weak portalAnchorView] in
-            guard let host, let webView, let coordinator, let portalAnchorView else { return }
+        host.onGeometryChanged = { [weak host, weak webView, weak coordinator, weak portalAnchorView, weak panel] in
+            guard let host, let webView, let coordinator, let portalAnchorView, let panel else { return }
             guard coordinator.attachGeneration == generation else { return }
+            guard panel.isCurrentPortalHost(host) else { return }
             guard coordinator.lastPortalHostId == ObjectIdentifier(host) else { return }
             guard host.window != nil else { return }
             Self.installPortalAnchorView(portalAnchorView, in: host)
@@ -4396,13 +4408,15 @@ struct WebViewRepresentable: NSViewRepresentable {
             let hostId = ObjectIdentifier(host)
             let geometryRevision = host.geometryRevision
             let portalEntryMissing = !BrowserWindowPortalRegistry.isWebView(webView, boundTo: portalAnchorView)
-            let shouldBindNow =
+            let isCurrentPortalHost = panel.isCurrentPortalHost(host)
+            let shouldBindNow = isCurrentPortalHost && (
                 coordinator.lastPortalHostId != hostId ||
                 webView.superview == nil ||
                 portalEntryMissing ||
                 previousVisible != shouldAttachWebView ||
                 previousZPriority != portalZPriority
-            if shouldBindNow {
+            )
+            if isCurrentPortalHost && shouldBindNow {
                 Self.installPortalAnchorView(portalAnchorView, in: host)
                 BrowserWindowPortalRegistry.bind(
                     webView: webView,
@@ -4418,7 +4432,8 @@ struct WebViewRepresentable: NSViewRepresentable {
                 height: shouldAttachWebView ? paneTopChromeHeight : 0
             )
             BrowserWindowPortalRegistry.updateSearchOverlay(for: webView, configuration: activeSearchOverlay)
-            if !shouldBindNow,
+            if isCurrentPortalHost,
+               !shouldBindNow,
                coordinator.lastSynchronizedHostGeometryRevision != geometryRevision {
                 BrowserWindowPortalRegistry.synchronizeForAnchor(portalAnchorView)
                 coordinator.lastSynchronizedHostGeometryRevision = geometryRevision
@@ -4602,6 +4617,9 @@ struct WebViewRepresentable: NSViewRepresentable {
         BrowserWindowPortalRegistry.updatePaneTopChromeHeight(for: webView, height: 0)
         BrowserWindowPortalRegistry.updatePaneDropContext(for: webView, context: nil)
         BrowserWindowPortalRegistry.updateSearchOverlay(for: webView, configuration: nil)
+        if let host = nsView as? HostContainerView {
+            panel?.releasePortalHost(host)
+        }
         coordinator.lastPortalHostId = nil
         coordinator.lastSynchronizedHostGeometryRevision = 0
     }
