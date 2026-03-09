@@ -320,10 +320,9 @@ final class WindowBrowserHostView: NSView {
 #endif
             return nil
         }
-        // Mirror terminal portal routing: while tab-reorder drags are active,
-        // pass through to SwiftUI drop targets behind the portal host.
-        // Browser hover routing also arrives as cursor/enter events and may not
-        // report a pressed-button state, so include that path here.
+        // Only sidebar tab reorder drags should pass through to the SwiftUI
+        // layer behind the browser portal. Browser pane tab-drop targets are
+        // hosted inside the portal and need Bonsplit drags to remain here.
         if Self.shouldPassThroughToDragTargets(
             pasteboardTypes: NSPasteboard(name: .drag).types,
             eventType: NSApp.currentEvent?.type
@@ -634,7 +633,8 @@ final class WindowBrowserHostView: NSView {
         pasteboardTypes: [NSPasteboard.PasteboardType]?,
         eventType: NSEvent.EventType?
     ) -> Bool {
-        if DragOverlayRoutingPolicy.shouldPassThroughPortalHitTesting(
+        let hasSidebarTabReorder = DragOverlayRoutingPolicy.hasSidebarTabReorder(pasteboardTypes)
+        if hasSidebarTabReorder && DragOverlayRoutingPolicy.shouldPassThroughPortalHitTesting(
             pasteboardTypes: pasteboardTypes,
             eventType: eventType
         ) {
@@ -644,12 +644,11 @@ final class WindowBrowserHostView: NSView {
         guard let eventType else { return false }
         switch eventType {
         case .cursorUpdate, .mouseEntered, .mouseExited, .mouseMoved:
-            // Browser-side tab drags can surface as hover events with a mixed
-            // pasteboard payload (tabtransfer plus promised-file UTIs). Prefer
-            // the explicit Bonsplit drag types so WKWebView cannot steal the
-            // session as a file upload.
-            return DragOverlayRoutingPolicy.hasBonsplitTabTransfer(pasteboardTypes)
-                || DragOverlayRoutingPolicy.hasSidebarTabReorder(pasteboardTypes)
+            // Bonsplit tab drags targeting browser panes must stay inside the
+            // portal host so the portal-hosted BrowserPaneDropTargetView can
+            // render drop zones above WKWebView. Only sidebar reorder drags
+            // need to bypass the browser portal and hit SwiftUI behind it.
+            return hasSidebarTabReorder
         default:
             return false
         }
