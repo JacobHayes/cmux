@@ -4313,13 +4313,18 @@ struct WebViewRepresentable: NSViewRepresentable {
         source: String
     ) {
         guard let panel else { return }
-        panel.releasePortalHost(host)
+        let ownsCurrentPortalHost = panel.isCurrentPortalHost(host)
+        let ownsPortalAnchor = panel.portalAnchorView.superview === host
+        guard ownsCurrentPortalHost || ownsPortalAnchor else { return }
+        if ownsCurrentPortalHost {
+            panel.releasePortalHost(host)
+        }
         BrowserWindowPortalRegistry.updateEntryVisibility(
             for: webView,
             visibleInUI: false,
             zPriority: 0
         )
-        guard panel.portalAnchorView.superview === host else { return }
+        guard ownsPortalAnchor else { return }
         BrowserWindowPortalRegistry.hide(webView: webView, source: source)
     }
 
@@ -4408,7 +4413,8 @@ struct WebViewRepresentable: NSViewRepresentable {
                 webView: webView,
                 source: "inactiveHost"
             )
-        } else if host.window != nil {
+        } else if host.window != nil,
+                  (panel.isCurrentPortalHost(host) || portalAnchorView.superview === host) {
             BrowserWindowPortalRegistry.updateEntryVisibility(
                 for: webView,
                 visibleInUI: coordinator.desiredPortalVisibleInUI,
@@ -4519,11 +4525,13 @@ struct WebViewRepresentable: NSViewRepresentable {
             // Bind is deferred until host moves into a window. Keep the current
             // portal entry's desired state in sync so stale callbacks cannot keep
             // the previous anchor visible while this host is temporarily off-window.
-            BrowserWindowPortalRegistry.updateEntryVisibility(
-                for: webView,
-                visibleInUI: coordinator.desiredPortalVisibleInUI,
-                zPriority: coordinator.desiredPortalZPriority
-            )
+            if panel.isCurrentPortalHost(host) || portalAnchorView.superview === host {
+                BrowserWindowPortalRegistry.updateEntryVisibility(
+                    for: webView,
+                    visibleInUI: coordinator.desiredPortalVisibleInUI,
+                    zPriority: coordinator.desiredPortalZPriority
+                )
+            }
         }
 
         BrowserWindowPortalRegistry.updateDropZoneOverlay(
