@@ -1223,6 +1223,9 @@ final class Workspace: Identifiable, ObservableObject {
     /// Tab IDs that are currently showing (or about to show) a close confirmation prompt.
     /// Prevents repeated close gestures (e.g., middle-click spam) from stacking dialogs.
     private var pendingCloseConfirmTabIds: Set<TabID> = []
+    /// Remembers the last pane that visibly owned a panel so split/tab move churn
+    /// does not fall back to "first pane containing this tab".
+    private var preferredPaneUUIDByPanelId: [UUID: UUID] = [:]
 
     /// Deterministic tab selection to apply after a tab closes.
     /// Keyed by the closing tab ID, value is the tab ID we want to select next.
@@ -1285,6 +1288,56 @@ final class Workspace: Identifiable, ObservableObject {
 
     func surfaceIdFromPanelId(_ panelId: UUID) -> TabID? {
         surfaceIdToPanelId.first { $0.value == panelId }?.key
+    }
+
+    private func rememberPreferredPane(_ paneId: PaneID, forPanelId panelId: UUID) {
+        preferredPaneUUIDByPanelId[panelId] = paneId.id
+    }
+
+    private func preferredPaneIdCandidate(
+        forPanelId panelId: UUID,
+        tabId: TabID
+    ) -> PaneID? {
+        let candidates = bonsplitController.allPaneIds.filter { paneId in
+            bonsplitController.tabs(inPane: paneId).contains(where: { $0.id == tabId })
+        }
+        guard !candidates.isEmpty else {
+            preferredPaneUUIDByPanelId.removeValue(forKey: panelId)
+            return nil
+        }
+        if candidates.count == 1 {
+            return candidates[0]
+        }
+
+        let selectedCandidates = candidates.filter {
+            bonsplitController.selectedTab(inPane: $0)?.id == tabId
+        }
+        let rememberedCandidate = preferredPaneUUIDByPanelId[panelId].flatMap { paneUUID in
+            candidates.first(where: { $0.id == paneUUID })
+        }
+
+        if let focusedPane = bonsplitController.focusedPaneId,
+           selectedCandidates.contains(focusedPane) {
+            return focusedPane
+        }
+        if selectedCandidates.count == 1 {
+            return selectedCandidates[0]
+        }
+        if let rememberedCandidate,
+           selectedCandidates.isEmpty || selectedCandidates.contains(rememberedCandidate) {
+            return rememberedCandidate
+        }
+        if let focusedPane = bonsplitController.focusedPaneId,
+           candidates.contains(focusedPane) {
+            return focusedPane
+        }
+        if let selectedCandidate = selectedCandidates.first {
+            return selectedCandidate
+        }
+        if let rememberedCandidate {
+            return rememberedCandidate
+        }
+        return candidates[0]
     }
 
 
@@ -2451,10 +2504,12 @@ final class Workspace: Identifiable, ObservableObject {
 #endif
 
     func paneId(forPanelId panelId: UUID) -> PaneID? {
-        guard let tabId = surfaceIdFromPanelId(panelId) else { return nil }
-        return bonsplitController.allPaneIds.first { paneId in
-            bonsplitController.tabs(inPane: paneId).contains(where: { $0.id == tabId })
+        guard let tabId = surfaceIdFromPanelId(panelId),
+              let paneId = preferredPaneIdCandidate(forPanelId: panelId, tabId: tabId) else {
+            return nil
         }
+        rememberPreferredPane(paneId, forPanelId: panelId)
+        return paneId
     }
 
     func indexInPane(forPanelId panelId: UUID) -> Int? {
@@ -3053,9 +3108,7 @@ final class Workspace: Identifiable, ObservableObject {
         // `selectTab` does not necessarily move bonsplit's focused pane. For programmatic focus
         // (socket API, notification click, etc.), ensure the target tab's pane becomes focused
         // so `focusedPanelId` and follow-on focus logic are coherent.
-        let targetPaneId = bonsplitController.allPaneIds.first(where: { paneId in
-            bonsplitController.tabs(inPane: paneId).contains(where: { $0.id == tabId })
-        })
+        let targetPaneId = paneId(forPanelId: panelId)
         let selectionAlreadyConverged: Bool = {
             guard let targetPaneId else { return false }
             return bonsplitController.focusedPaneId == targetPaneId &&
@@ -3802,6 +3855,7 @@ extension Workspace: BonsplitDelegate {
               let panel = panels[panelId] else {
             return
         }
+        rememberPreferredPane(focusedPane, forPanelId: panelId)
 
         if shouldTreatCurrentEventAsExplicitFocusIntent() {
             markExplicitFocusIntent(on: panelId)
@@ -4056,6 +4110,7 @@ extension Workspace: BonsplitDelegate {
 
         panels.removeValue(forKey: panelId)
         surfaceIdToPanelId.removeValue(forKey: tabId)
+        preferredPaneUUIDByPanelId.removeValue(forKey: panelId)
         panelDirectories.removeValue(forKey: panelId)
         panelGitBranches.removeValue(forKey: panelId)
         panelPullRequests.removeValue(forKey: panelId)

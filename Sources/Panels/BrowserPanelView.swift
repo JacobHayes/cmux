@@ -353,6 +353,7 @@ struct BrowserPanelView: View {
                 .layoutPriority(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(browserChromeBackground)
         .overlay {
             // Keep Cmd+F usable when the browser is still in the empty new-tab
             // state (no WKWebView mounted yet). WebView-backed cases are hosted
@@ -839,40 +840,46 @@ struct BrowserPanelView: View {
     private var webView: some View {
         Group {
             if panel.shouldRenderWebView && shouldDisplayPaneInstance {
-                WebViewRepresentable(
-                    panel: panel,
-                    shouldAttachWebView: shouldOwnPortalHost,
-                    shouldFocusWebView: isFocused && !addressBarFocused,
-                    isPanelFocused: isFocused,
-                    portalZPriority: portalPriority,
-                    paneDropZone: paneDropZone,
-                    searchOverlay: panel.searchState.map { searchState in
-                        BrowserPortalSearchOverlayConfiguration(
-                            panelId: panel.id,
-                            searchState: searchState,
-                            onNext: { panel.findNext() },
-                            onPrevious: { panel.findPrevious() },
-                            onClose: { panel.hideFind() }
-                        )
-                    },
-                    paneTopChromeHeight: addressBarHeight
-                )
-                .accessibilityIdentifier("BrowserWebViewSurface")
-                // Keep the host stable for normal pane churn, but force a remount when
-                // BrowserPanel replaces its underlying WKWebView after process termination.
-                .id(webViewSurfaceIdentity)
+                ZStack(alignment: .topLeading) {
+                    Color(nsColor: browserChromeBackgroundColor)
+                    WebViewRepresentable(
+                        panel: panel,
+                        paneId: paneId,
+                        shouldAttachWebView: shouldOwnPortalHost,
+                        shouldFocusWebView: isFocused && !addressBarFocused,
+                        isPanelFocused: isFocused,
+                        portalZPriority: portalPriority,
+                        paneDropZone: paneDropZone,
+                        searchOverlay: panel.searchState.map { searchState in
+                            BrowserPortalSearchOverlayConfiguration(
+                                panelId: panel.id,
+                                searchState: searchState,
+                                onNext: { panel.findNext() },
+                                onPrevious: { panel.findPrevious() },
+                                onClose: { panel.hideFind() }
+                            )
+                        },
+                        paneTopChromeHeight: addressBarHeight
+                    )
+                    .accessibilityIdentifier("BrowserWebViewSurface")
+                    // Keep the host stable for normal pane churn, but force a remount when
+                    // BrowserPanel replaces its underlying WKWebView after process termination.
+                    .id(webViewSurfaceIdentity)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier(browserContentAccessibilityIdentifier)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        // Chrome-like behavior: clicking web content while editing the
+                        // omnibar should commit blur and revert transient edits.
+                        if addressBarFocused {
+#if DEBUG
+                            logBrowserFocusState(event: "webContent.tapBlur")
+#endif
+                            setAddressBarFocused(false, reason: "webContent.tapBlur")
+                        }
+                    })
+                }
                 .contentShape(Rectangle())
                 .accessibilityIdentifier(browserContentAccessibilityIdentifier)
-                .simultaneousGesture(TapGesture().onEnded {
-                    // Chrome-like behavior: clicking web content while editing the
-                    // omnibar should commit blur and revert transient edits.
-                    if addressBarFocused {
-#if DEBUG
-                        logBrowserFocusState(event: "webContent.tapBlur")
-#endif
-                        setAddressBarFocused(false, reason: "webContent.tapBlur")
-                    }
-                })
             } else {
                 Color(nsColor: browserChromeBackgroundColor)
                     .contentShape(Rectangle())
@@ -3549,6 +3556,7 @@ private struct OmnibarSuggestionsView: View {
 /// NSViewRepresentable wrapper for WKWebView
 struct WebViewRepresentable: NSViewRepresentable {
     let panel: BrowserPanel
+    let paneId: PaneID
     let shouldAttachWebView: Bool
     let shouldFocusWebView: Bool
     let isPanelFocused: Bool
@@ -4722,10 +4730,6 @@ struct WebViewRepresentable: NSViewRepresentable {
     }
 
     private func currentPaneDropContext() -> BrowserPaneDropContext? {
-        guard let workspace = AppDelegate.shared?.tabManager?.tabs.first(where: { $0.id == panel.workspaceId }),
-              let paneId = workspace.paneId(forPanelId: panel.id) else {
-            return nil
-        }
         return BrowserPaneDropContext(
             workspaceId: panel.workspaceId,
             panelId: panel.id,

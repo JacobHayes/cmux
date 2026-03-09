@@ -29,14 +29,15 @@ struct WorkspaceContentView: View {
 
     static func panelVisibleInUI(
         isWorkspaceVisible: Bool,
-        isSelectedInPane: Bool
+        isSelectedInPane: Bool,
+        isCanonicalPane: Bool
     ) -> Bool {
         guard isWorkspaceVisible else { return false }
-        // Keep exactly one portal-backed panel visible per pane. With Bonsplit's
-        // keepAllAlive mode, focused-but-unselected tabs can stay mounted during
-        // split churn; if they also stay "visible" they can leak stale terminal or
-        // browser portal content into the active pane.
-        return isSelectedInPane
+        // Keep exactly one visible pane instance per panel. During Bonsplit move/split
+        // churn the same tab can transiently appear in multiple panes; if more than
+        // one copy stays "visible" the portal-backed browser/terminal surface can
+        // diverge from the SwiftUI chrome that should own it.
+        return isSelectedInPane && isCanonicalPane
     }
 
     var body: some View {
@@ -67,9 +68,11 @@ struct WorkspaceContentView: View {
             if let panel = workspace.panel(for: tab.id) {
                 let isFocused = isWorkspaceInputActive && workspace.focusedPanelId == panel.id
                 let isSelectedInPane = Self.effectiveSelectedTabId(in: workspace, paneId: paneId) == tab.id
+                let isCanonicalPane = workspace.paneId(forPanelId: panel.id).map { $0 == paneId } ?? true
                 let isVisibleInUI = Self.panelVisibleInUI(
                     isWorkspaceVisible: isWorkspaceVisible,
-                    isSelectedInPane: isSelectedInPane
+                    isSelectedInPane: isSelectedInPane,
+                    isCanonicalPane: isCanonicalPane
                 )
                 let hasUnreadNotification = Workspace.shouldShowUnreadIndicator(
                     hasUnreadNotification: notificationStore.hasUnreadNotification(forTabId: workspace.id, surfaceId: panel.id),
