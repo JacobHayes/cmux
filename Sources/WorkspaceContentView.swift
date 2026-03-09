@@ -19,15 +19,24 @@ struct WorkspaceContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject var notificationStore: TerminalNotificationStore
 
+    static func effectiveSelectedTabId(
+        in workspace: Workspace,
+        paneId: PaneID
+    ) -> TabID? {
+        workspace.bonsplitController.selectedTab(inPane: paneId)?.id ??
+            workspace.bonsplitController.tabs(inPane: paneId).first?.id
+    }
+
     static func panelVisibleInUI(
         isWorkspaceVisible: Bool,
-        isSelectedInPane: Bool,
-        isFocused: Bool
+        isSelectedInPane: Bool
     ) -> Bool {
         guard isWorkspaceVisible else { return false }
-        // During pane/tab reparenting, Bonsplit can transiently report selected=false
-        // for the currently focused panel. Keep focused content visible to avoid blank frames.
-        return isSelectedInPane || isFocused
+        // Keep exactly one portal-backed panel visible per pane. With Bonsplit's
+        // keepAllAlive mode, focused-but-unselected tabs can stay mounted during
+        // split churn; if they also stay "visible" they can leak stale terminal or
+        // browser portal content into the active pane.
+        return isSelectedInPane
     }
 
     var body: some View {
@@ -57,11 +66,10 @@ struct WorkspaceContentView: View {
             let _ = Self.debugPanelLookup(tab: tab, workspace: workspace)
             if let panel = workspace.panel(for: tab.id) {
                 let isFocused = isWorkspaceInputActive && workspace.focusedPanelId == panel.id
-                let isSelectedInPane = workspace.bonsplitController.selectedTab(inPane: paneId)?.id == tab.id
+                let isSelectedInPane = Self.effectiveSelectedTabId(in: workspace, paneId: paneId) == tab.id
                 let isVisibleInUI = Self.panelVisibleInUI(
                     isWorkspaceVisible: isWorkspaceVisible,
-                    isSelectedInPane: isSelectedInPane,
-                    isFocused: isFocused
+                    isSelectedInPane: isSelectedInPane
                 )
                 let hasUnreadNotification = Workspace.shouldShowUnreadIndicator(
                     hasUnreadNotification: notificationStore.hasUnreadNotification(forTabId: workspace.id, surfaceId: panel.id),
